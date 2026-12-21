@@ -18,6 +18,10 @@ use ReflectionMethod;
  * It stores a static method reference (class name + method name) along with
  * optional bound parameters that will be merged with runtime arguments.
  *
+ * Keys starting with "#" are reserved for server-side bound context (for example
+ * "#bound_arguments"). Runtime arguments can never set or override them, because
+ * runtime arguments come from the remote caller and are untrusted.
+ *
  * Usage:
  * ```php
  * // Simple static method call
@@ -32,6 +36,11 @@ use ReflectionMethod;
  */
 class StaticMethodCall
 {
+    /**
+     * Prefix of reserved keys that only bound parameters may provide.
+     */
+    public const RESERVED_KEY_PREFIX = '#';
+
     /**
      * @var string Fully qualified class name
      */
@@ -70,15 +79,17 @@ class StaticMethodCall
      * Invoke the static method with given arguments.
      *
      * Bound parameters are merged with runtime arguments, with runtime arguments
-     * taking precedence over bound parameters.
+     * taking precedence over ordinary bound parameters. Reserved keys (prefixed
+     * with "#") are dropped from runtime arguments, so only bound parameters can
+     * provide them.
      *
      * @param array<string, mixed> $arguments Runtime arguments
      * @return mixed The method return value
      */
     public function invoke(array $arguments = [])
     {
-        // Merge bound params with runtime arguments (runtime takes precedence)
-        $mergedArgs = array_merge($this->boundParams, $arguments);
+        // Drop reserved keys from untrusted runtime arguments, then merge (runtime takes precedence for ordinary keys)
+        $mergedArgs = array_merge($this->boundParams, self::withoutReservedKeys($arguments));
 
         return call_user_func([$this->className, $this->methodName], $mergedArgs);
     }
@@ -163,6 +174,22 @@ class StaticMethodCall
         }
 
         return new self($data['class'], $data['method'], $params);
+    }
+
+    /**
+     * Remove reserved keys from runtime arguments.
+     *
+     * @param array<array-key, mixed> $arguments Runtime arguments
+     * @return array<array-key, mixed>
+     */
+    private static function withoutReservedKeys(array $arguments): array
+    {
+        foreach (array_keys($arguments) as $key) {
+            if (is_string($key) && strncmp($key, self::RESERVED_KEY_PREFIX, strlen(self::RESERVED_KEY_PREFIX)) === 0) {
+                unset($arguments[$key]);
+            }
+        }
+        return $arguments;
     }
 
     /**

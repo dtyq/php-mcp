@@ -107,9 +107,12 @@ class MessageProcessor
                 $response = JsonRpcMessage::createResponse($id, $result->toArray());
             }
         } catch (Throwable $e) {
+            // Do not log params: tool arguments may carry user content or secrets.
             $this->logger->error('Request handling failed', [
                 'method' => $method,
-                'params' => $decoded,
+                'tool' => is_array($decoded['params'] ?? null) && is_string($decoded['params']['name'] ?? null)
+                    ? $decoded['params']['name'] : null,
+                'exception' => get_class($e),
                 'error' => $e->getMessage(),
             ]);
 
