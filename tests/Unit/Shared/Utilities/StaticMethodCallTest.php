@@ -79,6 +79,32 @@ class StaticMethodCallTest extends TestCase
         $this->assertEquals('Hello, Override!', $result);
     }
 
+    public function testInvokeIgnoresReservedKeysFromRuntimeArguments(): void
+    {
+        $call = new StaticMethodCall(
+            StaticMethodCallTestHelper::class,
+            'staticEchoArguments',
+            ['#bound_arguments' => ['owner' => 'bound'], 'name' => 'Default']
+        );
+
+        $result = $call->invoke([
+            '#bound_arguments' => ['owner' => 'attacker'],
+            '#other' => 'injected',
+            'name' => 'Override',
+        ]);
+
+        $this->assertSame(['#bound_arguments' => ['owner' => 'bound'], 'name' => 'Override'], $result);
+    }
+
+    public function testInvokeDropsReservedKeysWhenNotBound(): void
+    {
+        $call = new StaticMethodCall(StaticMethodCallTestHelper::class, 'staticEchoArguments');
+
+        $result = $call->invoke(['#bound_arguments' => ['owner' => 'attacker'], 'name' => 'World']);
+
+        $this->assertSame(['name' => 'World'], $result);
+    }
+
     public function testConstructorWithNonExistentClass(): void
     {
         $this->expectException(ValidationError::class);
@@ -233,6 +259,15 @@ class StaticMethodCallTest extends TestCase
  */
 class StaticMethodCallTestHelper
 {
+    /**
+     * @param array<string, mixed> $args
+     * @return array<string, mixed>
+     */
+    public static function staticEchoArguments(array $args): array
+    {
+        return $args;
+    }
+
     /**
      * Static method that adds two numbers.
      *
