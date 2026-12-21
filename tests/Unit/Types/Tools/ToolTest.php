@@ -236,6 +236,22 @@ class ToolTest extends TestCase
         $this->assertTrue($tool->validateArguments($arguments));
     }
 
+    public function testValidateArgumentsWithObjectPropertySchema(): void
+    {
+        $tool = new Tool('object_schema_tool', [
+            'type' => 'object',
+            'properties' => [
+                'payload' => new stdClass(),
+                'count' => (object) ['type' => 'integer'],
+            ],
+        ]);
+
+        $this->assertTrue($tool->validateArguments(['payload' => ['a' => 1], 'count' => 3]));
+
+        $this->expectException(ValidationError::class);
+        $tool->validateArguments(['count' => 'three']);
+    }
+
     public function testValidateArgumentsWithMissingRequired(): void
     {
         $inputSchema = [

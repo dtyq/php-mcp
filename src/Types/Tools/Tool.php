@@ -266,8 +266,9 @@ class Tool
                     continue; // Allow additional properties by default
                 }
 
-                $property = $this->inputSchema['properties'][$key];
-                if (isset($property['type'])) {
+                // A property schema may be stdClass (for example "{}" kept as an object), so read it as an array.
+                $property = self::schemaNodeToArray($this->inputSchema['properties'][$key]);
+                if ($property !== null && isset($property['type'])) {
                     $this->validateArgumentType($key, $value, $property['type']);
                 }
             }
@@ -359,6 +360,23 @@ class Tool
             $this->description,
             $annotations
         );
+    }
+
+    /**
+     * Read a JSON schema node as an array; stdClass nodes are converted, other values return null.
+     *
+     * @param mixed $node
+     * @return null|array<array-key, mixed>
+     */
+    private static function schemaNodeToArray($node): ?array
+    {
+        if (is_array($node)) {
+            return $node;
+        }
+        if ($node instanceof stdClass) {
+            return (array) $node;
+        }
+        return null;
     }
 
     /**
