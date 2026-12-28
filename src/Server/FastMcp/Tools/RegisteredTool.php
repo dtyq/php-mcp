@@ -188,6 +188,16 @@ class RegisteredTool
     }
 
     /**
+     * Get the callable (if set).
+     *
+     * @return null|Closure|SerializableClosure
+     */
+    public function getCallable()
+    {
+        return $this->callable;
+    }
+
+    /**
      * Get the static method call (if set).
      */
     public function getStaticMethod(): ?StaticMethodCall
