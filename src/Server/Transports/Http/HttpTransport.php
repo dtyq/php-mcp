@@ -100,22 +100,19 @@ class HttpTransport extends AbstractTransport
             if (! $isInitializeRequest) {
                 // Non-initialization requests must have valid session ID
                 if (! $sessionId || ! $this->sessionManager->isValidSession($sessionId)) {
-                    return new Response(400, [
-                        'Content-Type' => 'application/json',
-                    ], JsonUtils::encode([
-                        'jsonrpc' => '2.0',
-                        'error' => [
-                            'code' => -32600,
-                            'message' => 'Invalid or missing Mcp-Session-Id header',
-                        ],
-                        'id' => $jsonData['id'] ?? null,
-                    ]));
+                    return $this->createInvalidSessionResponse($jsonData['id'] ?? null);
                 }
                 $this->sessionManager->updateSessionActivity($sessionId);
 
                 $sessionMetadata = $this->sessionManager->getSessionMetadata($sessionId);
                 $authInfo = $sessionMetadata['auth_info'] ?? null;
-                if ($authInfo && method_exists($this->authenticator, 'check')) {
+                if ($authInfo === null) {
+                    // Every initialized session has auth_info. It is missing if the session ended, its metadata is
+                    // incomplete, or a concurrent request removed it. Never continue, otherwise the check below
+                    // would be skipped.
+                    return $this->createInvalidSessionResponse($jsonData['id'] ?? null);
+                }
+                if (method_exists($this->authenticator, 'check')) {
                     // If authenticator supports check method, use it。next version must
                     $this->authenticator->check($authInfo);
                 }
@@ -197,6 +194,25 @@ class HttpTransport extends AbstractTransport
     protected function getTransportType(): string
     {
         return TransportTypes::TRANSPORT_TYPE_HTTP;
+    }
+
+    /**
+     * Create the response that asks the client to initialize a new session.
+     *
+     * @param null|int|string $requestId
+     */
+    private function createInvalidSessionResponse($requestId): ResponseInterface
+    {
+        return new Response(400, [
+            'Content-Type' => 'application/json',
+        ], JsonUtils::encode([
+            'jsonrpc' => '2.0',
+            'error' => [
+                'code' => -32600,
+                'message' => 'Invalid or missing Mcp-Session-Id header',
+            ],
+            'id' => $requestId,
+        ]));
     }
 
     /**
