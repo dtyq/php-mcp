@@ -27,6 +27,7 @@ use Opis\Closure\SerializableClosure;
  * session, so they are packed one by one and identified by the hash of their content. The session
  * data only lists these identifiers, in registration order, together with the static method calls.
  * Bound parameters of static method calls may belong to one user, so they always stay in the session.
+ * The same applies to all state added by custom subclasses of registered items.
  *
  * Sharing requires a packer that returns the same output for the same value. Otherwise the result is
  * still correct, but every session stores its own definitions. With opis/closure 3.x this applies to
@@ -38,16 +39,19 @@ class TransportMetadataCodec
 {
     private PackerInterface $packer;
 
+    private CustomItemSplitter $customItemSplitter;
+
     public function __construct(PackerInterface $packer)
     {
         $this->packer = $packer;
+        $this->customItemSplitter = new CustomItemSplitter();
     }
 
     /**
      * Split transport metadata into session data and packed definitions.
      *
-     * Definitions are indexed by content hash. Returns null if a custom subclass is used, because its
-     * additional state cannot be restored from the public accessors.
+     * Definitions are indexed by content hash. Returns null if the metadata or a manager is a custom
+     * subclass, because its additional state cannot be restored from the public accessors.
      *
      * @return null|array{session: array<string, mixed>, definitions: array<string, string>}
      */
@@ -79,22 +83,22 @@ class TransportMetadataCodec
         foreach ($toolManager->getAll() as $tool) {
             $session['tools'][] = get_class($tool) === RegisteredTool::class
                 ? $this->splitItem($tool->getTool(), $tool->getCallable(), $tool->getStaticMethod(), $definitions)
-                : $this->keepWhole($tool, $definitions);
+                : $this->splitCustomItem($tool, $definitions);
         }
         foreach ($promptManager->getAll() as $prompt) {
             $session['prompts'][] = get_class($prompt) === RegisteredPrompt::class
                 ? $this->splitItem($prompt->getPrompt(), $prompt->getCallable(), $prompt->getStaticMethod(), $definitions)
-                : $this->keepWhole($prompt, $definitions);
+                : $this->splitCustomItem($prompt, $definitions);
         }
         foreach ($resourceManager->getAll() as $resource) {
             $session['resources'][] = get_class($resource) === RegisteredResource::class
                 ? $this->splitItem($resource->getResource(), $resource->getCallable(), $resource->getStaticMethod(), $definitions)
-                : $this->keepWhole($resource, $definitions);
+                : $this->splitCustomItem($resource, $definitions);
         }
         foreach ($resourceManager->getAllTemplates() as $template) {
             $session['templates'][] = get_class($template) === RegisteredResourceTemplate::class
                 ? $this->splitItem($template->getTemplate(), $template->getCallable(), null, $definitions)
-                : $this->keepWhole($template, $definitions);
+                : $this->splitCustomItem($template, $definitions);
         }
 
         return ['session' => $session, 'definitions' => $definitions];
@@ -116,6 +120,9 @@ class TransportMetadataCodec
                         $ids[$item[$field]] = true;
                     }
                 }
+                foreach ($item['shell_definitions'] ?? [] as $definition) {
+                    $ids[$definition['id']] = true;
+                }
             }
         }
 
@@ -132,7 +139,7 @@ class TransportMetadataCodec
     {
         $toolManager = new ToolManager();
         foreach ($session['tools'] as $item) {
-            $toolManager->register($this->unpackWhole($item, $definitions) ?? new RegisteredTool(
+            $toolManager->register($this->restoreCustomItem($item, $definitions) ?? new RegisteredTool(
                 $this->unpackDefinition($item['definition'], $definitions),
                 $this->restoreCallable($item, $definitions),
                 $this->restoreStaticMethod($item)
@@ -141,7 +148,7 @@ class TransportMetadataCodec
 
         $promptManager = new PromptManager();
         foreach ($session['prompts'] as $item) {
-            $promptManager->register($this->unpackWhole($item, $definitions) ?? new RegisteredPrompt(
+            $promptManager->register($this->restoreCustomItem($item, $definitions) ?? new RegisteredPrompt(
                 $this->unpackDefinition($item['definition'], $definitions),
                 $this->restoreCallable($item, $definitions),
                 $this->restoreStaticMethod($item)
@@ -150,14 +157,14 @@ class TransportMetadataCodec
 
         $resourceManager = new ResourceManager();
         foreach ($session['resources'] as $item) {
-            $resourceManager->register($this->unpackWhole($item, $definitions) ?? new RegisteredResource(
+            $resourceManager->register($this->restoreCustomItem($item, $definitions) ?? new RegisteredResource(
                 $this->unpackDefinition($item['definition'], $definitions),
                 $this->restoreCallable($item, $definitions),
                 $this->restoreStaticMethod($item)
             ));
         }
         foreach ($session['templates'] as $item) {
-            $resourceManager->registerTemplate($this->unpackWhole($item, $definitions) ?? new RegisteredResourceTemplate(
+            $resourceManager->registerTemplate($this->restoreCustomItem($item, $definitions) ?? new RegisteredResourceTemplate(
                 $this->unpackDefinition($item['definition'], $definitions),
                 $this->restoreCallable($item, $definitions)
             ));
@@ -195,14 +202,20 @@ class TransportMetadataCodec
     }
 
     /**
-     * Keep a custom subclass as one piece instead of dropping the state it adds.
+     * Split a custom subclass; all state except its definitions stays in the session.
      *
      * @param array<string, string> $definitions
-     * @return array<string, string>
+     * @return array<string, mixed>
      */
-    private function keepWhole(object $registered, array &$definitions): array
+    private function splitCustomItem(object $registered, array &$definitions): array
     {
-        return ['whole' => $this->addDefinition($registered, $definitions)];
+        $split = $this->customItemSplitter->split($registered);
+        $references = [];
+        foreach ($split['definitions'] as $definition) {
+            $references[] = ['path' => $definition['path'], 'id' => $this->addDefinition($definition['value'], $definitions)];
+        }
+
+        return ['shell' => $split['shell'], 'shell_definitions' => $references];
     }
 
     /**
@@ -233,13 +246,31 @@ class TransportMetadataCodec
     }
 
     /**
+     * Restore a custom subclass, or return null if the item is not one.
+     *
      * @param array<string, mixed> $item
      * @param array<string, string> $definitions
      * @return mixed
      */
-    private function unpackWhole(array $item, array $definitions)
+    private function restoreCustomItem(array $item, array $definitions)
     {
-        return isset($item['whole']) ? $this->unpackDefinition($item['whole'], $definitions) : null;
+        if (isset($item['whole'])) {
+            // Written by 0.1.14, which shared custom subclasses as one piece.
+            return $this->unpackDefinition($item['whole'], $definitions);
+        }
+        if (! isset($item['shell'])) {
+            return null;
+        }
+
+        foreach ($item['shell_definitions'] as $definition) {
+            $this->customItemSplitter->restoreDefinition(
+                $item['shell'],
+                $definition['path'],
+                $this->unpackDefinition($definition['id'], $definitions)
+            );
+        }
+
+        return $item['shell'];
     }
 
     /**
