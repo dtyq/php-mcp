@@ -120,13 +120,22 @@ class HttpTransport extends AbstractTransport
                 $historyTransportMetadata = $sessionMetadata['transport_metadata'] ?? null;
                 if ($historyTransportMetadata instanceof TransportMetadata) {
                     $this->transportMetadata = $historyTransportMetadata;
+                } elseif (($sessionMetadata['server'] ?? $server) !== $server || ($sessionMetadata['version'] ?? $version) !== $version) {
+                    // Without its own tools, the session would use those of the requested server, although it was
+                    // only authenticated for another one.
+                    return $this->createInvalidSessionResponse($jsonData['id'] ?? null);
                 }
             } else {
                 $authInfo = $this->authenticator->authenticate($server, $version);
                 $this->app->getEventDispatcher()->dispatch(new HttpTransportAuthenticatedEvent($server, $version, $authInfo, $this->transportMetadata));
 
                 $sessionId = $this->sessionManager->createSession();
-                $this->sessionManager->setSessionMetadata($sessionId, ['transport_metadata' => $this->transportMetadata, 'auth_info' => $authInfo]);
+                $this->sessionManager->setSessionMetadata($sessionId, [
+                    'transport_metadata' => $this->transportMetadata,
+                    'auth_info' => $authInfo,
+                    'server' => $server,
+                    'version' => $version,
+                ]);
                 $headers['Mcp-Session-Id'] = $sessionId;
             }
 
