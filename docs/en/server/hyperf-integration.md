@@ -582,17 +582,88 @@ To customize session TTL, configure via dependency injection:
 // config/autoload/dependencies.php
 use Dtyq\PhpMcp\Server\Framework\Hyperf\RedisSessionManager;
 use Dtyq\PhpMcp\Server\Transports\Http\SessionManagerInterface;
+use Dtyq\PhpMcp\Shared\Kernel\Packer\PackerInterface;
 
 return [
     SessionManagerInterface::class => function ($container) {
         return new RedisSessionManager(
-            $container,
+            $container->get(PackerInterface::class),
             $container->get(\Hyperf\Redis\RedisFactory::class),
             3600 // Set session TTL to 1 hour
         );
     },
 ];
 ```
+
+### Sessions Without Tools
+
+By default, a session stores the tools, prompts and resources it was initialized with, and every later request loads and restores them from Redis. If they are the same for all users and every process registers them on its own (for example with annotations), you can turn this off. Requests then use what is registered in the current process, and the session only keeps the authentication information:
+
+```php
+// config/autoload/dependencies.php
+use Dtyq\PhpMcp\Server\Framework\Hyperf\RedisSessionManager;
+use Dtyq\PhpMcp\Server\Transports\Http\SessionManagerInterface;
+use Dtyq\PhpMcp\Shared\Kernel\Packer\PackerInterface;
+
+return [
+    SessionManagerInterface::class => function ($container) {
+        return new RedisSessionManager(
+            $container->get(PackerInterface::class),
+            $container->get(\Hyperf\Redis\RedisFactory::class),
+            null, // Use the default session TTL
+            false // Do not store tools, prompts and resources in sessions
+        );
+    },
+];
+```
+
+Before turning it off, make sure that:
+
+- **Tools are not registered or wrapped in `HttpTransportAuthenticatedEvent`.** The event is only dispatched when a session is initialized. Later requests may be handled by another process that does not have these tools. In the default non-dynamic mode, the registered tools also stay in the current process, where other users can see and call them. The same applies to prompts and resources. Extend `HyperfMcpServer`, override `addAnnotationTools()`, and use the subclass in your route instead:
+
+```php
+use Dtyq\PhpMcp\Server\FastMcp\Tools\RegisteredTool;
+use Dtyq\PhpMcp\Server\Framework\Hyperf\Collector\McpCollector;
+use Dtyq\PhpMcp\Server\Framework\Hyperf\HyperfMcpServer;
+use Dtyq\PhpMcp\Server\McpServer;
+use Hyperf\Context\ApplicationContext;
+use Hyperf\HttpServer\Router\Router;
+
+class ObservedTool extends RegisteredTool
+{
+    public function __construct(RegisteredTool $tool)
+    {
+        parent::__construct($tool->getTool(), $tool->getCallable(), $tool->getStaticMethod());
+    }
+
+    public function execute(array $arguments)
+    {
+        // Metrics, logging, etc. around the call
+        return parent::execute($arguments);
+    }
+}
+
+class AppMcpServer extends HyperfMcpServer
+{
+    protected function addAnnotationTools(McpServer $mcpServer, string $server, string $version = '1.0.0'): void
+    {
+        foreach (McpCollector::getTools($server, $version) as $tool) {
+            $mcpServer->registerTool(new ObservedTool($tool));
+        }
+    }
+}
+
+// config/routes.php
+Router::addRoute(['POST', 'GET', 'DELETE'], '/mcp', function () {
+    return ApplicationContext::getContainer()->get(AppMcpServer::class)->handle('default');
+});
+```
+
+- **Tool objects do not hold request or user data.** They are shared by all requests of the process. Keep such data in the coroutine context.
+- A session can only be used with the server name and version it was initialized for. Other servers return 400, and the client has to initialize again.
+- After a deployment, sessions use the new tool list immediately.
+
+Switching the option only affects new sessions. Existing sessions keep working the way they were created.
 
 ## 📝 Complete Example
 

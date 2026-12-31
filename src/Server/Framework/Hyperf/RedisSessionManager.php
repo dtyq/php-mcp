@@ -59,10 +59,20 @@ LUA;
 
     private TransportMetadataCodec $transportMetadataCodec;
 
+    // Whether sessions keep the tools, prompts and resources they were initialized with
+    private bool $storeTransportMetadata;
+
+    /**
+     * @param bool $storeTransportMetadata Set to false if every process registers the same tools, prompts and
+     *                                     resources on its own. Requests then use those of the current process,
+     *                                     and nothing about them is written to or read from Redis. Items registered
+     *                                     while a session is initialized (HttpTransportAuthenticatedEvent) need true.
+     */
     public function __construct(
         PackerInterface $packer,
         RedisFactory $redisFactory,
-        ?int $sessionTtl = null
+        ?int $sessionTtl = null,
+        bool $storeTransportMetadata = true
     ) {
         $this->packer = $packer;
         $this->transportMetadataCodec = new TransportMetadataCodec($packer);
@@ -70,6 +80,7 @@ LUA;
         if ($sessionTtl !== null) {
             $this->sessionTtl = $sessionTtl;
         }
+        $this->storeTransportMetadata = $storeTransportMetadata;
     }
 
     /**
@@ -216,7 +227,8 @@ LUA;
      * Set metadata for a session.
      *
      * Transport metadata is split: shared definitions are stored once, and the session only keeps
-     * references to them and the data that may belong to one user.
+     * references to them and the data that may belong to one user. It is left out completely if this
+     * manager is configured not to store it.
      */
     public function setSessionMetadata(string $sessionId, array $metadata): bool
     {
@@ -224,6 +236,10 @@ LUA;
 
         if (! $this->isValidSession($sessionId)) {
             return false;
+        }
+
+        if (! $this->storeTransportMetadata) {
+            unset($metadata['transport_metadata']);
         }
 
         $transportMetadata = $metadata['transport_metadata'] ?? null;

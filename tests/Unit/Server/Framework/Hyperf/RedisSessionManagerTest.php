@@ -149,12 +149,39 @@ class RedisSessionManagerTest extends TestCase
         $this->assertNull($this->manager->getSessionMetadata('unknown'));
     }
 
+    public function testTransportMetadataIsNotStoredWhenDisabled(): void
+    {
+        $this->manager = $this->createManagerWithoutTransportMetadata();
+        $sessionId = $this->openSession('user', ['a', 'b']);
+
+        $this->assertSame(['auth_info' => 'user'], $this->manager->getSessionMetadata($sessionId));
+        $this->assertSame(['mcp:session:' . $sessionId], array_keys($this->redis->data));
+    }
+
+    public function testSwitchingTheOptionKeepsExistingSessions(): void
+    {
+        $storing = $this->manager;
+        $withMetadata = $this->openSession('first', ['a']);
+        $this->manager = $this->createManagerWithoutTransportMetadata();
+        $withoutMetadata = $this->openSession('second', ['a']);
+
+        $metadata = $this->manager->getSessionMetadata($withMetadata);
+        $this->assertNotNull($metadata);
+        $this->assertSame('first', $metadata['transport_metadata']->getToolManager()->execute('a', []));
+        $this->assertSame(['auth_info' => 'second'], $storing->getSessionMetadata($withoutMetadata));
+    }
+
     /**
      * @param array<string, mixed> $arguments
      */
     public static function runTool(array $arguments): string
     {
         return $arguments['user'];
+    }
+
+    private function createManagerWithoutTransportMetadata(): RedisSessionManager
+    {
+        return new RedisSessionManager(new OpisClosurePacker(), new RedisFactory($this->redis), 100, false);
     }
 
     /**

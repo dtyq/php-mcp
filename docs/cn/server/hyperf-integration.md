@@ -582,17 +582,88 @@ return [
 // config/autoload/dependencies.php
 use Dtyq\PhpMcp\Server\Framework\Hyperf\RedisSessionManager;
 use Dtyq\PhpMcp\Server\Transports\Http\SessionManagerInterface;
+use Dtyq\PhpMcp\Shared\Kernel\Packer\PackerInterface;
 
 return [
     SessionManagerInterface::class => function ($container) {
         return new RedisSessionManager(
-            $container,
+            $container->get(PackerInterface::class),
             $container->get(\Hyperf\Redis\RedisFactory::class),
             3600 // 会话 TTL 设置为 1 小时
         );
     },
 ];
 ```
+
+### 会话中不保存工具
+
+默认情况下，会话会保存初始化时的工具、提示和资源，之后每次请求都要从 Redis 取回并还原。如果它们对所有用户都相同，并且每个进程启动后都能自行注册（例如使用注解），可以关闭保存，请求会直接使用当前进程中已注册的内容，会话只保留认证信息：
+
+```php
+// config/autoload/dependencies.php
+use Dtyq\PhpMcp\Server\Framework\Hyperf\RedisSessionManager;
+use Dtyq\PhpMcp\Server\Transports\Http\SessionManagerInterface;
+use Dtyq\PhpMcp\Shared\Kernel\Packer\PackerInterface;
+
+return [
+    SessionManagerInterface::class => function ($container) {
+        return new RedisSessionManager(
+            $container->get(PackerInterface::class),
+            $container->get(\Hyperf\Redis\RedisFactory::class),
+            null, // 使用默认会话 TTL
+            false // 会话中不保存工具、提示和资源
+        );
+    },
+];
+```
+
+关闭前请确认：
+
+- **不要在 `HttpTransportAuthenticatedEvent` 中注册或包装工具。** 该事件只在会话初始化时触发，后续请求可能由其他进程处理，那里没有这些工具；在默认的非动态模式下，注册的工具还会留在当前进程，被其他用户看到和调用。提示和资源同理。请改为继承 `HyperfMcpServer` 并重写 `addAnnotationTools()`，路由中使用该子类：
+
+```php
+use Dtyq\PhpMcp\Server\FastMcp\Tools\RegisteredTool;
+use Dtyq\PhpMcp\Server\Framework\Hyperf\Collector\McpCollector;
+use Dtyq\PhpMcp\Server\Framework\Hyperf\HyperfMcpServer;
+use Dtyq\PhpMcp\Server\McpServer;
+use Hyperf\Context\ApplicationContext;
+use Hyperf\HttpServer\Router\Router;
+
+class ObservedTool extends RegisteredTool
+{
+    public function __construct(RegisteredTool $tool)
+    {
+        parent::__construct($tool->getTool(), $tool->getCallable(), $tool->getStaticMethod());
+    }
+
+    public function execute(array $arguments)
+    {
+        // 调用前后的统计、日志等
+        return parent::execute($arguments);
+    }
+}
+
+class AppMcpServer extends HyperfMcpServer
+{
+    protected function addAnnotationTools(McpServer $mcpServer, string $server, string $version = '1.0.0'): void
+    {
+        foreach (McpCollector::getTools($server, $version) as $tool) {
+            $mcpServer->registerTool(new ObservedTool($tool));
+        }
+    }
+}
+
+// config/routes.php
+Router::addRoute(['POST', 'GET', 'DELETE'], '/mcp', function () {
+    return ApplicationContext::getContainer()->get(AppMcpServer::class)->handle('default');
+});
+```
+
+- **不要在工具对象中保存请求或用户数据。** 工具对象由同一进程的所有请求共用，此类数据请放入协程上下文。
+- 会话只能用于初始化时的服务名称和版本，访问其他服务会返回 400，需要重新初始化。
+- 发布新版本后，会话会直接使用新的工具列表。
+
+切换该选项只影响新建的会话，已有会话仍可用，并保持创建时的方式。
 
 ## 📝 完整示例
 
